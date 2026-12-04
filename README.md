@@ -74,6 +74,11 @@ client.bookmarks.save("https://example.com/recipe", tags=["Recipes"], folder_id=
 # Save content that has no public URL
 client.bookmarks.save(private_source="Acme Reader", content="<p>...</p>", title="A Private Article")
 
+# Upload a plain text or Markdown file (Premium accounts only): a path, a binary
+# file object, or bytes with a filename. The type comes from .txt, .md or .markdown.
+client.bookmarks.upload("notes/meeting.md", tags=["Work"])
+client.bookmarks.upload(b"# Draft", filename="draft.md", archived=True)
+
 client.bookmarks.update(12345, progress=0.42)
 client.bookmarks.archive(12345)
 client.bookmarks.move_to_folder(12345, 99)

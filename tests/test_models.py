@@ -41,6 +41,8 @@ def test_bookmark_tolerates_missing_optional_keys() -> None:
         (2, BookmarkCategory.VIDEO),
         (3, BookmarkCategory.PDF),
         (4, BookmarkCategory.SOCIAL),
+        (5, BookmarkCategory.TEXT),
+        (6, BookmarkCategory.MARKDOWN),
         (42, BookmarkCategory.ARTICLE),
         (None, BookmarkCategory.ARTICLE),
         ("video", BookmarkCategory.ARTICLE),
