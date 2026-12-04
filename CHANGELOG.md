@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `bookmarks.upload()` saves a plain text or Markdown file as a bookmark from a path, a binary file object, or bytes. Requires a Premium account.
+- `BookmarkCategory.TEXT` (5) and `BookmarkCategory.MARKDOWN` (6). These bookmarks were previously reported as `ARTICLE`.
+
 ## [1.0.0] - 2026-09-29
 
 ### Added

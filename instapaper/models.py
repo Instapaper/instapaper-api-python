@@ -20,6 +20,8 @@ class BookmarkCategory(IntEnum):
     VIDEO = 2
     PDF = 3
     SOCIAL = 4
+    TEXT = 5
+    MARKDOWN = 6
 
     @classmethod
     def parse(cls, value: Any) -> BookmarkCategory:
