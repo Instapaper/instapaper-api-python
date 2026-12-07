@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import builtins
+import json
+import os
 import time
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import datetime
-from typing import Any
+from typing import IO, Any, Literal
 
-from ._http import APIRequester, path_id
+from ._http import APIRequester, FilePart, path_id
 from .models import (
     Bookmark,
     BookmarkChanges,
@@ -22,6 +24,35 @@ from .models import (
 
 SECTIONS = ("home", "archive", "liked", "folder", "tag")
 MAX_PAGE_SIZE = 500
+
+UploadContentType = Literal["text/plain", "text/markdown"]
+UPLOAD_CONTENT_TYPES = ("text/plain", "text/markdown")
+_UPLOAD_EXTENSIONS: dict[str, UploadContentType] = {
+    ".txt": "text/plain",
+    ".md": "text/markdown",
+    ".markdown": "text/markdown",
+}
+
+
+def _read_upload(file: str | os.PathLike[str] | bytes | IO[bytes], filename: str | None) -> tuple[bytes, str]:
+    """The bytes to upload and their filename."""
+    if isinstance(file, (str, os.PathLike)):
+        with open(file, "rb") as handle:
+            content = handle.read()
+        return content, filename or os.path.basename(os.fspath(file))
+    if isinstance(file, (bytes, bytearray)):
+        content = bytes(file)
+        name = None
+    else:
+        content = file.read()
+        if isinstance(content, str):
+            content = content.encode("utf-8")
+        name = getattr(file, "name", None)
+        name = os.path.basename(name) if isinstance(name, str) else None
+    filename = filename or name
+    if not filename:
+        raise ValueError("filename is required when uploading bytes or a file object without a name")
+    return content, filename
 
 
 def _check_page_size(value: int, name: str) -> None:
@@ -43,7 +74,7 @@ class _Resource:
 
 
 class Bookmarks(_Resource):
-    """List, save, update, move, like, tag, delete, and read bookmarks."""
+    """List, save, upload, update, move, like, tag, delete, and read bookmarks."""
 
     def list(
         self,
@@ -177,6 +208,44 @@ class Bookmarks(_Resource):
         if tags is not None:
             body["tags"] = [{"name": name} for name in tags]
         return Bookmark.from_dict(self._requester.request_object("POST", "/bookmarks", json_body=body))
+
+    def upload(
+        self,
+        file: str | os.PathLike[str] | bytes | IO[bytes],
+        *,
+        filename: str | None = None,
+        content_type: UploadContentType | None = None,
+        folder_id: int | None = None,
+        archived: bool | None = None,
+        tags: Iterable[str] | None = None,
+    ) -> Bookmark:
+        """Save a plain text or Markdown file as a bookmark. Requires a Premium account.
+
+        ``file`` is a path, the file's bytes, or a binary file object. ``filename`` is
+        required with bytes. The content type comes from a ``.txt``, ``.md`` or
+        ``.markdown`` extension unless you pass ``content_type``. ``archived`` is ignored
+        when ``folder_id`` is set. Uploading a file the account already has returns the
+        existing bookmark instead of creating a duplicate.
+        """
+        content, name = _read_upload(file, filename)
+        if content_type is None:
+            content_type = _UPLOAD_EXTENSIONS.get(os.path.splitext(name)[1].lower())
+            if content_type is None:
+                raise ValueError(
+                    "Only plain text and Markdown files can be uploaded. "
+                    "Use a .txt, .md or .markdown filename, or pass content_type."
+                )
+        elif content_type not in UPLOAD_CONTENT_TYPES:
+            raise ValueError(f"content_type must be one of: {', '.join(UPLOAD_CONTENT_TYPES)}")
+
+        form: dict[str, str | FilePart] = {"file": FilePart(name, content, content_type)}
+        if folder_id is not None:
+            form["folder_id"] = str(int(folder_id))
+        if archived is not None:
+            form["archived"] = "1" if archived else "0"
+        if tags is not None:
+            form["tags"] = json.dumps([{"name": tag} for tag in tags])
+        return Bookmark.from_dict(self._requester.request_object("POST", "/bookmarks/upload", form=form))
 
     def update(
         self,

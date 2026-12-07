@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+import io
+import json
+from email import message_from_bytes
+from email.message import Message
+from email.policy import HTTP
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -8,6 +14,7 @@ from instapaper import (
     Bookmark,
     BookmarkCategory,
     Instapaper,
+    PermissionDeniedError,
     Progress,
     Tag,
 )
@@ -457,3 +464,123 @@ def test_parse_tolerates_sparse_response(client: Instapaper, transport: FakeTran
     assert article.metadata.category is BookmarkCategory.ARTICLE
     assert article.content.images == []
     assert article.content.paywalled is False
+
+
+# ----- upload -------------------------------------------------------------
+
+
+def form_parts(request: Any) -> dict[str, Message]:
+    """Parse a multipart request body with the standard library's MIME parser."""
+    head = f"Content-Type: {request.headers['Content-Type']}\r\n\r\n".encode()
+    message = message_from_bytes(head + request.body, policy=HTTP)
+    assert message.is_multipart()
+    parts: dict[str, Message] = {}
+    for part in message.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        assert isinstance(name, str)
+        parts[name] = part
+    return parts
+
+
+def test_upload_bytes_with_options(client: Instapaper, transport: FakeTransport) -> None:
+    transport.queue(bookmark_data(url=None, category=6))
+
+    bookmark = client.bookmarks.upload(b"# Notes", filename="notes.md", folder_id=99, archived=True, tags=["Work"])
+
+    assert bookmark.category is BookmarkCategory.MARKDOWN
+    assert transport.last.method == "POST"
+    assert transport.last.url == f"{BASE}/bookmarks/upload"
+    assert transport.last.headers["Authorization"] == "Bearer test-token"
+    parts = form_parts(transport.last)
+    assert set(parts) == {"file", "folder_id", "archived", "tags"}
+    file_part = parts["file"]
+    assert file_part.get_filename() == "notes.md"
+    assert file_part.get_content_type() == "text/markdown"
+    assert file_part.get_payload(decode=True) == b"# Notes"
+    assert parts["folder_id"].get_payload() == "99"
+    assert parts["archived"].get_payload() == "1"
+    tags = parts["tags"].get_payload(decode=True)
+    assert isinstance(tags, bytes)
+    assert json.loads(tags) == [{"name": "Work"}]
+
+
+def test_upload_sends_only_the_file_by_default(client: Instapaper, transport: FakeTransport) -> None:
+    transport.queue(bookmark_data())
+
+    client.bookmarks.upload(b"Hello", filename="hello.TXT")
+
+    parts = form_parts(transport.last)
+    assert set(parts) == {"file"}
+    assert parts["file"].get_content_type() == "text/plain"
+
+
+def test_upload_from_path(client: Instapaper, transport: FakeTransport, tmp_path: Path) -> None:
+    path = tmp_path / "meeting.markdown"
+    path.write_bytes("# Café".encode())
+    transport.queue(bookmark_data())
+    transport.queue(bookmark_data())
+
+    client.bookmarks.upload(path)
+    client.bookmarks.upload(str(path), filename="renamed.md")
+
+    first, second = (form_parts(request)["file"] for request in transport.requests)
+    assert first.get_filename() == "meeting.markdown"
+    assert first.get_payload(decode=True) == "# Café".encode()
+    assert second.get_filename() == "renamed.md"
+
+
+def test_upload_from_file_object(client: Instapaper, transport: FakeTransport, tmp_path: Path) -> None:
+    path = tmp_path / "notes.txt"
+    path.write_bytes(b"From a file")
+    transport.queue(bookmark_data())
+    transport.queue(bookmark_data())
+
+    with path.open("rb") as handle:
+        client.bookmarks.upload(handle)
+    client.bookmarks.upload(io.BytesIO(b"Buffered"), filename="buffered.md")
+
+    first, second = (form_parts(request)["file"] for request in transport.requests)
+    assert first.get_filename() == "notes.txt"
+    assert first.get_payload(decode=True) == b"From a file"
+    assert second.get_content_type() == "text/markdown"
+
+
+def test_upload_explicit_content_type(client: Instapaper, transport: FakeTransport) -> None:
+    transport.queue(bookmark_data())
+
+    client.bookmarks.upload(b"# Export", filename="export", content_type="text/markdown")
+
+    assert form_parts(transport.last)["file"].get_content_type() == "text/markdown"
+
+
+def test_upload_escapes_filename(client: Instapaper, transport: FakeTransport) -> None:
+    transport.queue(bookmark_data())
+
+    client.bookmarks.upload(b"x", filename='a"b\r\nc.md')
+
+    assert transport.last.body is not None
+    assert b'filename="a%22b%0D%0Ac.md"' in transport.last.body
+
+
+@pytest.mark.parametrize(
+    ("args", "kwargs", "message"),
+    [
+        ((b"x",), {}, "filename is required"),
+        ((io.BytesIO(b"x"),), {}, "filename is required"),
+        ((b"%PDF",), {"filename": "doc.pdf"}, "Only plain text and Markdown"),
+        ((b"x",), {"filename": "notes.md", "content_type": "application/pdf"}, "content_type must be"),
+    ],
+)
+def test_upload_validates(
+    client: Instapaper, transport: FakeTransport, args: tuple[Any, ...], kwargs: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        client.bookmarks.upload(*args, **kwargs)
+    assert transport.requests == []
+
+
+def test_upload_premium_required(client: Instapaper, transport: FakeTransport) -> None:
+    transport.queue({"error": {"code": 403, "message": "Premium account required"}}, status=403)
+
+    with pytest.raises(PermissionDeniedError, match="Premium account required"):
+        client.bookmarks.upload(b"x", filename="notes.md")
